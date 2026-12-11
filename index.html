@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>GRAZE — procedural bullet hell</title>
 <style>
   html,body{margin:0;padding:0;height:100%;background:#05060f;overflow:hidden}
   body{display:flex;align-items:center;justify-content:center}
-  canvas{background:#05060f;box-shadow:0 0 40px rgba(80,120,255,.25)}
+  canvas{background:#05060f;box-shadow:0 0 40px rgba(80,120,255,.25);touch-action:none;-webkit-tap-highlight-color:transparent;user-select:none}
 </style>
 </head>
 <body>
@@ -55,6 +55,7 @@ const AudioSys = (() => {
     const Ctor = window.AudioContext || window.webkitAudioContext;
     if (!Ctor) return;
     AC = new Ctor();
+    if (AC.state === 'suspended' && AC.resume) AC.resume();
     master = AC.createGain(); master.gain.value = 0.5; master.connect(AC.destination);
     noiseBuf = AC.createBuffer(1, AC.sampleRate * 1, AC.sampleRate);
     const d = noiseBuf.getChannelData(0);
@@ -100,7 +101,9 @@ const AudioSys = (() => {
     warn(){ tone(392, 0.16, 'square', 0.13); setTimeout(() => tone(392, 0.16, 'square', 0.13), 200); },
     spell(){ tone(620, 0.4, 'triangle', 0.18, 990); noise(0.4, 0.15, 1400); },
     capture(){ [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.16, 'square', 0.12), i * 90)); },
-    burst(){ tone(300, 0.3, 'sawtooth', 0.2, 1200); noise(0.25, 0.2, 1000); }
+    burst(){ tone(300, 0.3, 'sawtooth', 0.2, 1200); noise(0.25, 0.2, 1000); },
+    slowIn(){ tone(620, 0.5, 'sine', 0.12, 170); },
+    slowOut(){ tone(180, 0.35, 'sine', 0.09, 560); }
   };
 })();
 
@@ -113,6 +116,7 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 let AC_g = null;
+const isTouch = ('ontouchstart' in window) || ((typeof navigator !== 'undefined' && navigator.maxTouchPoints) || 0) > 0;
 
 const spriteCache = new Map();
 function bulletSprite(type, col){
@@ -189,7 +193,8 @@ const state = {
   lives: 3, maxLives: 3, bombs: 2, maxBombs: 5,
   power: 0, grazeStreak: 0, grazeTotal: 0, bombMeter: 0, milestone: 25,
   wave: 0, diff: 1, time: 0,
-  hitstop: 0, shake: 0, bombT: 0, flashT: 0, flashCol: '#fff'
+  hitstop: 0, shake: 0, bombT: 0, flashT: 0, flashCol: '#fff',
+  slow: 100, slowActive: false
 };
 
 const player = { x: W/2, y: H-80, hitR: 3.5, grazeR: 15, focus: false, invuln: 0, fireT: 0, dead: false };
@@ -202,6 +207,8 @@ function resetGame(newSeed){
   state.grazeStreak = 0; state.grazeTotal = 0; state.bombMeter = 0; state.milestone = 25;
   state.wave = 0; state.diff = 1; state.time = 0;
   state.hitstop = 0; state.shake = 0; state.bombT = 0;
+  state.slow = 100; state.slowActive = false;
+  focusLatch = false;
   bC = pC = iC = pbC = 0;
   enemies.length = 0; pops.length = 0; rings.length = 0; banners.length = 0;
   player.x = W/2; player.y = H - 80; player.invuln = 2; player.dead = false;
@@ -514,6 +521,7 @@ function killEnemy(e, idx){
   if (waveD.boss === e) waveD.boss = null;
   explodeFx(e.x, e.y, e.col, e.boss || e.arch === 'gunner');
   AudioSys.pop();
+  state.slow = Math.min(100, state.slow + (e.boss ? 70 : e.arch === 'gunner' ? 16 : 9));
   const pts = Math.ceil((e.boss ? 0 : 150) * state.diff);
   if (pts){ state.score += pts; addPopup(e.x, e.y, '+' + pts, '#cfe8ff', 12); }
   const nPow = e.boss ? 8 : ri(2, 4);
@@ -686,7 +694,7 @@ function playerHit(){
 
 function updatePlayer(dt){
   player.invuln = Math.max(0, player.invuln - dt);
-  player.focus = !!(keys['shift']);
+  player.focus = !!(keys['shift']) || focusLatch;
   const spd = player.focus ? 128 : 265;
   let dx = 0, dy = 0;
   if (keys['arrowleft'] || keys['a']) dx -= 1;
@@ -698,7 +706,7 @@ function updatePlayer(dt){
   player.y = clamp(player.y + dy * spd * dt, 20, H - 16);
 
   player.fireT -= dt;
-  if ((keys['z'] || keys[' ']) && player.fireT <= 0){
+  if ((keys['z'] || keys[' '] || (isTouch && state.mode === 'play')) && player.fireT <= 0){
     player.fireT = player.focus ? 0.075 : 0.09;
     const lvl = state.power >= 128 ? 4 : state.power >= 88 ? 3 : state.power >= 48 ? 2 : state.power >= 16 ? 1 : 0;
     const spreads = [[0], [-0.09, 0.09], [-0.18, 0, 0.18], [-0.26, -0.09, 0.09, 0.26], [-0.3, -0.15, 0, 0.15, 0.3]][lvl];
@@ -762,7 +770,7 @@ function updateBullets(dt){
     if (d2 < hitR * hitR){
       if (player.invuln <= 0 && state.bombT <= 0 && state.mode === 'play'){
         playerHit();
-        killB(i);
+        i = Math.min(i, bC);
         continue;
       }
     } else if (!b.grazed && d2 < (b.r + player.grazeR) * (b.r + player.grazeR)){
@@ -809,11 +817,21 @@ function update(dt){
   }
   state.time += dt;
   for (const s of stars){ s.y += s.v * dt; if (s.y > H) s.y -= H; }
+  player.focus = !!(keys['shift']) || focusLatch;
+  const wantSlow = player.focus && state.slow > 0;
+  if (wantSlow) state.slow = Math.max(0, state.slow - 34 * dt);
+  else state.slow = Math.min(100, state.slow + 2 * dt);
+  if ((wantSlow && state.slow > 0) !== state.slowActive){
+    state.slowActive = wantSlow && state.slow > 0;
+    if (state.slowActive) AudioSys.slowIn(); else AudioSys.slowOut();
+  }
+  const ts = state.slowActive ? 0.45 : 1;
+  const sdt = dt * ts;
   updateWaves(dt);
   updatePlayer(dt);
-  updateEnemies(dt);
-  updatePBullets(dt);
-  updateBullets(dt);
+  updateEnemies(sdt);
+  updatePBullets(sdt);
+  updateBullets(sdt);
   updateItems(dt);
   updateRings(dt);
   updateFx(dt);
@@ -1003,6 +1021,47 @@ function drawHUD(){
   ctx.strokeRect(W - bw - 10.5, H - 56.5, bw + 1, 9);
 }
 
+function drawSlowBar(){
+  if (state.mode === 'title') return;
+  const x = W - 16, y = 36, h = 150, w = 9;
+  ctx.fillStyle = 'rgba(3,5,15,0.6)';
+  ctx.fillRect(x, y, w, h);
+  const fh = h * state.slow / 100;
+  if (fh > 0){
+    ctx.fillStyle = state.slowActive ? '#8ff6ff' : state.slow >= 100 ? '#5aa8e8' : '#4a6ab8';
+    ctx.fillRect(x, y + h - fh, w, fh);
+  }
+  ctx.strokeStyle = state.slowActive ? 'rgba(143,246,255,0.9)' : '#33507a';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+  ctx.save();
+  ctx.translate(x - 5, y + h / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 9px monospace';
+  ctx.fillStyle = state.slowActive ? '#8ff6ff' : '#5a7ab0';
+  ctx.fillText('SLOW', 0, -2);
+  ctx.restore();
+}
+
+function drawTouchUI(){
+  const draw = (b, label, active) => {
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = active ? 'rgba(143,246,255,0.35)' : 'rgba(20,30,60,0.5)';
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill();
+    ctx.strokeStyle = active ? '#8ff6ff' : 'rgba(140,170,230,0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = active ? '#e8fbff' : '#b8c8e8';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, b.x, b.y + 3);
+  };
+  draw(TOUCH_BTN.focus, 'FOCUS', focusLatch || player.focus);
+  draw(TOUCH_BTN.bomb, 'BOMB ' + state.bombs, false);
+}
+
 function drawPoC(){
   ctx.save();
   ctx.strokeStyle = pocActive() ? 'rgba(120,240,255,0.85)' : 'rgba(120,240,255,0.25)';
@@ -1089,8 +1148,18 @@ function render(){
   drawFx();
   drawBanners();
 
+  if (state.slowActive){
+    ctx.fillStyle = 'rgba(90,150,255,0.09)';
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.strokeStyle = 'rgba(140,200,255,0.4)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, W - 2, H - 2);
+  }
+
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   drawHUD();
+  drawSlowBar();
+  if (isTouch && (state.mode === 'play' || state.mode === 'paused')) drawTouchUI();
 
   if (state.flashT > 0){
     ctx.globalAlpha = clamp(state.flashT * 4, 0, 0.8);
@@ -1122,11 +1191,17 @@ function drawTitle(){
   ctx.fillText('procedural bullet hell · touhou-style patterns', W / 2, 228);
   ctx.fillStyle = '#cfe0ff';
   ctx.font = '12px monospace';
-  const lines = [
+  const lines = isTouch ? [
+    'Drag anywhere — move (auto-fire on)',
+    'FOCUS button — slows time while the SLOW bar has charge',
+    'Defeat enemies to recharge SLOW',
+    'BOMB button — clears bullets into score items',
+    'Full HP or cleared screen: cross the PoC line to vacuum items'
+  ] : [
     'Arrows / WASD — move      Z or Space — shoot',
     'Shift — focus (slow, tight spread, visible hitbox)',
+    'Shift also slows enemy time while the SLOW bar has charge',
     'X — bomb (clears bullets into score, brief i-frames)',
-    'Graze bullets to charge multiplier & bomb meter',
     'Full HP or cleared screen: cross the PoC line to vacuum items'
   ];
   lines.forEach((l, i) => ctx.fillText(l, W / 2, 300 + i * 22));
@@ -1135,11 +1210,11 @@ function drawTitle(){
   ctx.fillText('SEED: ' + seed, W / 2, 448);
   ctx.fillStyle = '#7a8ab0';
   ctx.font = '11px monospace';
-  ctx.fillText('S — enter a numeric seed to replay a run · share the URL', W / 2, 470);
+  if (!isTouch) ctx.fillText('S — enter a numeric seed to replay a run · share the URL', W / 2, 470);
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 16px monospace';
   if (Math.floor(performance.now() / 500) % 2 === 0)
-    ctx.fillText('PRESS ENTER TO START', W / 2, 520);
+    ctx.fillText(isTouch ? 'TAP TO START' : 'PRESS ENTER TO START', W / 2, 520);
   ctx.fillStyle = '#5a6a8a';
   ctx.font = '11px monospace';
   ctx.fillText('HI-SCORE ' + state.hi, W / 2, 560);
@@ -1177,7 +1252,7 @@ function drawOver(){
   if (Math.floor(performance.now() / 500) % 2 === 0){
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 15px monospace';
-    ctx.fillText('R — RETRY SAME SEED', W / 2, 460);
+    ctx.fillText(isTouch ? 'TAP TO RETRY' : 'R — RETRY SAME SEED', W / 2, 460);
   }
 }
 
@@ -1202,6 +1277,45 @@ function handleGlobalKeys(k){
   }
 }
 AC_g = handleGlobalKeys;
+
+let focusLatch = false;
+const TOUCH_BTN = { focus: { x: 46, y: H - 58, r: 28 }, bomb: { x: W - 46, y: H - 58, r: 28 } };
+const moveTouch = { id: null, x: 0, y: 0 };
+function touchPos(t){
+  const r = cv.getBoundingClientRect();
+  return { x: (t.clientX - r.left) * W / r.width, y: (t.clientY - r.top) * H / r.height };
+}
+cv.addEventListener('touchstart', e => {
+  e.preventDefault();
+  AudioSys.init();
+  for (const t of e.changedTouches){
+    const p = touchPos(t);
+    if (state.mode === 'title' || state.mode === 'over'){ resetGame(seed); continue; }
+    if (state.mode === 'paused'){ state.mode = 'play'; continue; }
+    const bf = TOUCH_BTN.focus, bb = TOUCH_BTN.bomb;
+    if (Math.hypot(p.x - bf.x, p.y - bf.y) < bf.r + 12){ focusLatch = !focusLatch; continue; }
+    if (Math.hypot(p.x - bb.x, p.y - bb.y) < bb.r + 12){ useBomb(); continue; }
+    if (moveTouch.id === null){ moveTouch.id = t.identifier; moveTouch.x = p.x; moveTouch.y = p.y; }
+  }
+}, { passive: false });
+cv.addEventListener('touchmove', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches){
+    if (t.identifier !== moveTouch.id) continue;
+    const p = touchPos(t);
+    player.x = clamp(player.x + (p.x - moveTouch.x) * 1.35, 12, W - 12);
+    player.y = clamp(player.y + (p.y - moveTouch.y) * 1.35, 20, H - 16);
+    moveTouch.x = p.x; moveTouch.y = p.y;
+  }
+}, { passive: false });
+function endTouch(e){
+  for (const t of e.changedTouches)
+    if (t.identifier === moveTouch.id) moveTouch.id = null;
+}
+cv.addEventListener('touchend', endTouch);
+cv.addEventListener('touchcancel', endTouch);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('visibilitychange', () => { if (document.hidden && state.mode === 'play') state.mode = 'paused'; });
 
 let last = performance.now();
 function loop(t){

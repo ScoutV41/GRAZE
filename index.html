@@ -104,7 +104,7 @@ const AudioSys = (() => {
     burst(){ tone(300, 0.3, 'sawtooth', 0.2, 1200); noise(0.25, 0.2, 1000); },
     slowIn(){ tone(620, 0.5, 'sine', 0.12, 170); },
     slowOut(){ tone(180, 0.35, 'sine', 0.09, 560); },
-    mega(){ tone(50, 1.0, 'sawtooth', 0.3, 28); tone(900, 0.6, 'square', 0.14, 90); noise(0.9, 0.35, 300); tone(1400, 0.4, 'sine', 0.12, 300); },
+    laser(){ tone(150, 1.35, 'sawtooth', 0.22, 85); tone(1150, 1.25, 'square', 0.05, 420); noise(1.25, 0.16, 2200); },
     ready(){ tone(660, 0.12, 'square', 0.12); setTimeout(() => tone(990, 0.18, 'square', 0.12), 110); }
   };
 })();
@@ -644,27 +644,37 @@ function updateRings(dt){
   }
 }
 
-function convertAllBullets(){
-  for (let i = bC - 1; i >= 0; i--){
-    const b = bPool[i];
-    spawnItem(b.x, b.y, rng() < 0.2 ? 1 : 0);
-    killB(i);
-  }
-}
-
 function useMega(){
   if (state.mega < 100) return;
   state.mega = 0;
-  state.megaT = 0.8;
-  player.invuln = Math.max(player.invuln, 1.8);
-  convertAllBullets();
-  for (const e of enemies){ e.hp -= 140; e.flash = 1; }
-  addRing(player.x, player.y, 420, 0.8, '#ffe14d', 0);
-  addRing(player.x, player.y, 300, 1.0, '#ffffff', 0);
-  state.flashT = 0.3; state.flashCol = '#fff3c4';
-  hitstop(0.1); shake(11);
-  addPopup(player.x, player.y - 40, 'MEGA BLAST', '#ffe14d', 20);
-  AudioSys.mega();
+  state.megaT = 1.4;
+  player.invuln = Math.max(player.invuln, 1.9);
+  state.flashT = 0.12; state.flashCol = '#fff3c4';
+  addPopup(player.x, player.y - 40, 'MEGA LASER', '#ffe14d', 20);
+  shake(4);
+  AudioSys.laser();
+}
+
+function updateMegaBeam(dt){
+  if (state.megaT <= 0 || state.mode !== 'play') return;
+  state.megaT = Math.max(0, state.megaT - dt);
+  state.shake = Math.max(state.shake, 2.2);
+  for (let i = bC - 1; i >= 0; i--){
+    const b = bPool[i];
+    if (b.y < player.y && Math.abs(b.x - player.x) < 30){
+      spawnItem(b.x, b.y, rng() < 0.2 ? 1 : 0);
+      killB(i);
+    }
+  }
+  for (const e of enemies){
+    if (e.y < player.y && Math.abs(e.x - player.x) < e.r + 26){
+      e.hp -= 420 * dt;
+      e.flash = 1;
+      spark(e.x + rf(-8, 8), e.y + rf(-8, 8), 2, '#ffe14d', 1, 140);
+    }
+  }
+  for (let k = 0; k < 3; k++)
+    spark(player.x + rf(-6, 6), rf(0, player.y), 1, rng() < 0.5 ? '#fff3c4' : '#ffe14d', 1, 60);
 }
 
 function useBomb(){
@@ -839,7 +849,6 @@ function updateFx(dt){
   state.shake = Math.max(0, state.shake - 22 * dt);
   state.flashT = Math.max(0, state.flashT - dt);
   state.bombT = Math.max(0, state.bombT - dt);
-  state.megaT = Math.max(0, state.megaT - dt);
 }
 
 const stars = [];
@@ -875,6 +884,7 @@ function update(dt){
   updateItems(dt);
   updateRings(dt);
   updateFx(dt);
+  updateMegaBeam(dt);
   if (state.score > state.hi){ state.hi = state.score; localStorage.setItem('graze_hi', String(state.hi)); }
 }
 
@@ -1061,6 +1071,61 @@ function drawHUD(){
   ctx.strokeRect(W - bw - 10.5, H - 56.5, bw + 1, 9);
 }
 
+function drawPoC(){
+  ctx.save();
+  ctx.strokeStyle = pocActive() ? 'rgba(120,240,255,0.85)' : 'rgba(120,240,255,0.25)';
+  ctx.lineWidth = pocActive() ? 2 : 1;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath(); ctx.moveTo(0, POC_Y); ctx.lineTo(W, POC_Y); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = pocActive() ? 'rgba(120,240,255,0.9)' : 'rgba(120,240,255,0.3)';
+  ctx.font = 'bold 10px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(pocActive() ? 'PoC · AUTO-COLLECT' : 'PoC', W - 6, POC_Y - 5);
+  if (pocActive()){
+    const g = ctx.createLinearGradient(0, POC_Y - 60, 0, POC_Y);
+    g.addColorStop(0, 'rgba(120,240,255,0)');
+    g.addColorStop(1, 'rgba(120,240,255,0.08)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, POC_Y - 60, W, 60);
+  }
+  ctx.restore();
+}
+
+function drawTelegraphs(){
+  if (waveD.phase !== 'spawning') return;
+  for (const s of waveD.spawns){
+    if (s.t > 0.85 || s.t < 0) continue;
+    const a = 0.3 + 0.7 * Math.abs(Math.sin(s.t * 12));
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = '#ff5e6d';
+    ctx.lineWidth = 2;
+    const x = s.arch === 'drifter' ? (s.x < W / 2 ? 16 : W - 16) : s.x;
+    const y = s.arch === 'drifter' ? 90 : 30;
+    ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - 14, y); ctx.lineTo(x - 6, y); ctx.moveTo(x + 6, y); ctx.lineTo(x + 14, y); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawBanners(){
+  for (const b of banners){
+    const p = b.t / b.life;
+    const a = p < 0.15 ? p / 0.15 : p > 0.75 ? (1 - p) / 0.25 : 1;
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = b.col;
+    ctx.font = 'bold 30px monospace';
+    ctx.fillText(b.text, W / 2, H / 2 - 40);
+    if (b.sub){
+      ctx.font = '13px monospace';
+      ctx.fillStyle = '#cfe0ff';
+      ctx.fillText(b.sub, W / 2, H / 2 - 14);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
 function drawSlowBar(){
   if (state.mode === 'title') return;
   const x = W - 16, y = 36, h = 150, w = 9;
@@ -1127,61 +1192,6 @@ function drawTouchUI(){
   draw(TOUCH_BTN.bomb, 'BOMB ' + state.bombs, false, false);
 }
 
-function drawPoC(){
-  ctx.save();
-  ctx.strokeStyle = pocActive() ? 'rgba(120,240,255,0.85)' : 'rgba(120,240,255,0.25)';
-  ctx.lineWidth = pocActive() ? 2 : 1;
-  ctx.setLineDash([8, 6]);
-  ctx.beginPath(); ctx.moveTo(0, POC_Y); ctx.lineTo(W, POC_Y); ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = pocActive() ? 'rgba(120,240,255,0.9)' : 'rgba(120,240,255,0.3)';
-  ctx.font = 'bold 10px monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(pocActive() ? 'PoC · AUTO-COLLECT' : 'PoC', W - 6, POC_Y - 5);
-  if (pocActive()){
-    const g = ctx.createLinearGradient(0, POC_Y - 60, 0, POC_Y);
-    g.addColorStop(0, 'rgba(120,240,255,0)');
-    g.addColorStop(1, 'rgba(120,240,255,0.08)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, POC_Y - 60, W, 60);
-  }
-  ctx.restore();
-}
-
-function drawTelegraphs(){
-  if (waveD.phase !== 'spawning') return;
-  for (const s of waveD.spawns){
-    if (s.t > 0.85 || s.t < 0) continue;
-    const a = 0.3 + 0.7 * Math.abs(Math.sin(s.t * 12));
-    ctx.globalAlpha = a;
-    ctx.strokeStyle = '#ff5e6d';
-    ctx.lineWidth = 2;
-    const x = s.arch === 'drifter' ? (s.x < W / 2 ? 16 : W - 16) : s.x;
-    const y = s.arch === 'drifter' ? 90 : 30;
-    ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(x - 14, y); ctx.lineTo(x - 6, y); ctx.moveTo(x + 6, y); ctx.lineTo(x + 14, y); ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-}
-
-function drawBanners(){
-  for (const b of banners){
-    const p = b.t / b.life;
-    const a = p < 0.15 ? p / 0.15 : p > 0.75 ? (1 - p) / 0.25 : 1;
-    ctx.globalAlpha = a;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = b.col;
-    ctx.font = 'bold 30px monospace';
-    ctx.fillText(b.text, W / 2, H / 2 - 40);
-    if (b.sub){
-      ctx.font = '13px monospace';
-      ctx.fillStyle = '#cfe0ff';
-      ctx.fillText(b.sub, W / 2, H / 2 - 14);
-    }
-    ctx.globalAlpha = 1;
-  }
-}
-
 function render(){
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   const bg = ctx.createLinearGradient(0, 0, 0, H);
@@ -1206,6 +1216,22 @@ function render(){
     ctx.fillStyle = 'rgba(143,246,255,0.35)';
     ctx.fillRect(p.x - 3, p.y - 12, 6, 14);
     ctx.fillStyle = '#8ff6ff';
+  }
+
+  if (state.megaT > 0){
+    const fade = clamp(state.megaT / 0.3, 0, 1);
+    const cx = player.x;
+    const w = 52 * (0.9 + Math.sin(state.time * 45) * 0.1);
+    const g = ctx.createLinearGradient(cx - w, 0, cx + w, 0);
+    g.addColorStop(0, 'rgba(255,225,77,0)');
+    g.addColorStop(0.5, 'rgba(255,225,77,' + (0.55 * fade).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(255,225,77,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - w, 0, w * 2, player.y - 4);
+    ctx.fillStyle = 'rgba(255,243,196,' + (0.5 * fade).toFixed(3) + ')';
+    ctx.fillRect(cx - 10, 0, 20, player.y - 4);
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.9 * fade).toFixed(3) + ')';
+    ctx.fillRect(cx - 4, 0, 8, player.y - 4);
   }
 
   drawPlayer();
@@ -1266,13 +1292,13 @@ function drawTitle(){
   const lines = isTouch ? [
     'Drag anywhere — move (auto-fire on)',
     'FOCUS button — slows time while the SLOW bar has charge',
-    'MEGA button — screen-clearing blast, charge by kills',
+    'MEGA button — piercing laser, charge by kills',
     'BOMB button — clears bullets into score items',
     'Full HP or cleared screen: cross the PoC line to vacuum items'
   ] : [
     'Arrows / WASD — move      Z or Space — shoot',
     'Shift — focus (slow, tight spread, visible hitbox)',
-    'X — bomb      C — mega blast (charge by killing enemies)',
+    'X — bomb      C — mega laser (charge by killing enemies)',
     'Shift also slows enemy time while the SLOW bar has charge',
     'Full HP or cleared screen: cross the PoC line to vacuum items'
   ];
@@ -1373,11 +1399,9 @@ cv.addEventListener('touchstart', e => {
   AudioSys.init();
   for (const t of e.changedTouches){
     const p = touchPos(t);
-    if (state.mode === 'title' || state.mode === 'over'){
-      if (state.mode === 'title' && p.y > 572 && p.y < 612 && Math.abs(p.x - W / 2) < 114){ state.insanity = !state.insanity; continue; }
-      resetGame(seed); continue;
-    }
+    if (state.mode === 'title' || state.mode === 'over'){ resetGame(seed); continue; }
     if (state.mode === 'paused'){ state.mode = 'play'; continue; }
+    if (state.mode === 'title' && p.y > 572 && p.y < 612 && Math.abs(p.x - W / 2) < 114){ state.insanity = !state.insanity; continue; }
     const bf = TOUCH_BTN.focus, bb = TOUCH_BTN.bomb, bm = TOUCH_BTN.mega;
     if (Math.hypot(p.x - bf.x, p.y - bf.y) < bf.r + 12){ focusLatch = !focusLatch; continue; }
     if (Math.hypot(p.x - bm.x, p.y - bm.y) < bm.r + 12){ useMega(); continue; }

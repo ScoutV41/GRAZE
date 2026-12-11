@@ -103,7 +103,9 @@ const AudioSys = (() => {
     capture(){ [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.16, 'square', 0.12), i * 90)); },
     burst(){ tone(300, 0.3, 'sawtooth', 0.2, 1200); noise(0.25, 0.2, 1000); },
     slowIn(){ tone(620, 0.5, 'sine', 0.12, 170); },
-    slowOut(){ tone(180, 0.35, 'sine', 0.09, 560); }
+    slowOut(){ tone(180, 0.35, 'sine', 0.09, 560); },
+    mega(){ tone(50, 1.0, 'sawtooth', 0.3, 28); tone(900, 0.6, 'square', 0.14, 90); noise(0.9, 0.35, 300); tone(1400, 0.4, 'sine', 0.12, 300); },
+    ready(){ tone(660, 0.12, 'square', 0.12); setTimeout(() => tone(990, 0.18, 'square', 0.12), 110); }
   };
 })();
 
@@ -194,7 +196,8 @@ const state = {
   power: 0, grazeStreak: 0, grazeTotal: 0, bombMeter: 0, milestone: 25,
   wave: 0, diff: 1, time: 0,
   hitstop: 0, shake: 0, bombT: 0, flashT: 0, flashCol: '#fff',
-  slow: 100, slowActive: false
+  slow: 100, slowActive: false,
+  mega: 0, megaT: 0, insanity: false
 };
 
 const player = { x: W/2, y: H-80, hitR: 3.5, grazeR: 15, focus: false, invuln: 0, fireT: 0, dead: false };
@@ -208,6 +211,7 @@ function resetGame(newSeed){
   state.wave = 0; state.diff = 1; state.time = 0;
   state.hitstop = 0; state.shake = 0; state.bombT = 0;
   state.slow = 100; state.slowActive = false;
+  state.mega = 0; state.megaT = 0;
   focusLatch = false;
   bC = pC = iC = pbC = 0;
   enemies.length = 0; pops.length = 0; rings.length = 0; banners.length = 0;
@@ -290,6 +294,13 @@ function spiralTick(e, cfg){
     spawnB(e.x, e.y, e.streamAng + a * Math.PI * 2 / cfg.arms, cfg.spd, cfg.type || 0, cfg.col || COL.orbP);
 }
 
+const INSANITY_EXTRAS = [
+  { every: 2.2, t0: 1.5, fn: e => ringBurst(e.x, e.y, 16, 140 * state.diff, rf(0, 6.28), 1, COL.needle) },
+  { every: 3.0, t0: 2.0, fn: e => { for (let k = 0; k < 3; k++) delayedVolley(e.x, e.y, 5, 50, 0.6 + k * 0.25, 280 + state.diff * 40, true); } },
+  { every: 0.09, t0: 1.0, dur: 1.8, fn: e => spiralTick(e, { arms: 3, rot: 2.6 * (rng() < 0.5 ? -1 : 1), spd: 120 + state.diff * 25, dt: 0.09, col: rng() < 0.5 ? COL.orbR : COL.orbB }) },
+  { every: 1.8, t0: 1.2, fn: e => ringBurst(e.x, e.y, 10, 90 * state.diff, rf(0, 6.28), 2, COL.crystal, { turn: rf(-1.2, 1.2) }) }
+];
+
 const ARCH = {
   drifter: {
     hp: 26, r: 15, cost: 3, col: '#7fd0ff',
@@ -334,6 +345,10 @@ function createEnemy(arch){
   };
   A.spawn(e, rng() < 0.5 ? -1 : 1);
   e.maxhp = e.hp;
+  if (state.insanity){
+    const x = INSANITY_EXTRAS[Math.floor(rng() * INSANITY_EXTRAS.length)];
+    e.attacks.push({ every: x.every, t: x.t0, dur: x.dur || 0, fn: x.fn });
+  }
   enemies.push(e);
   return e;
 }
@@ -343,7 +358,7 @@ function spawnBoss(big){
     on: true, arch: 'boss', x: W / 2, y: -40, vx: 0, vy: 0, ty: 105, r: 26,
     hp: Math.ceil((big ? 620 : 380) * state.diff), maxhp: 0,
     t: 0, phase: 0, attacks: [], streamAng: 0, leave: 'boss', boss: true, big,
-    timer: big ? 42 : 32, patIdx: 0, patT: 0, col: big ? '#ff6b9d' : '#ffb84d',
+    timer: big ? (state.insanity ? 36 : 42) : (state.insanity ? 27 : 32), patIdx: 0, patT: 0, col: big ? '#ff6b9d' : '#ffb84d',
     flash: 0, drop: 3
   };
   e.maxhp = e.hp;
@@ -356,30 +371,32 @@ const waveD = { num: 0, phase: 'idle', t: 0, spawns: [], boss: null, bonusGiven:
 
 function buildWave(n){
   const list = [];
-  let budget = Math.floor(8 + n * 3);
+  let budget = Math.floor(8 + n * (state.insanity ? 6.5 : 3));
   const archs = Object.keys(ARCH).map(k => [k, ARCH[k].cost]);
   let t = 1.0;
-  while (budget >= 3 && list.length < 6){
+  while (budget >= 3 && list.length < (state.insanity ? 10 : 6)){
     const afford = archs.filter(a => a[1] <= budget);
     const p = afford[Math.floor(rng() * afford.length)];
     budget -= p[1];
     list.push({ t, x: 0, arch: p[0] });
-    t += rf(0.5, 1.3);
+    t += rf(state.insanity ? 0.25 : 0.5, state.insanity ? 0.7 : 1.3);
   }
   return list;
 }
 
 function startWave(n){
   state.wave = n;
-  state.diff = 1 + (n - 1) * 0.11;
+  waveD.num = n;
+  state.diff = (1 + (n - 1) * 0.11) * (state.insanity ? 1.5 : 1);
   waveD.spawns = []; waveD.boss = null; waveD.bonusGiven = false;
   if (n % 4 === 0){
     waveD.phase = 'spellwarn'; waveD.t = 1.8;
     addBanner('WARNING', (n % 8 === 0 ? 'BOSS' : 'MID-BOSS') + ' APPROACHING', 1.8, '#ff5e6d');
     AudioSys.warn();
   } else {
-    waveD.phase = 'announce'; waveD.t = 1.3;
-    addBanner('WAVE ' + n, 'budget ' + Math.floor(8 + n * 3), 1.3, '#9fd4ff');
+    waveD.spawns = buildWave(n).map(s => ({ t: s.t, arch: s.arch, x: rf(50, W - 50), mark: false }));
+    waveD.phase = 'spawning';
+    addBanner('WAVE ' + n, (state.insanity ? 'INSANITY · ' : '') + 'budget ' + Math.floor(8 + n * (state.insanity ? 6.5 : 3)), 1.3, state.insanity ? '#ff8fa0' : '#9fd4ff');
   }
 }
 
@@ -387,11 +404,7 @@ function updateWaves(dt){
   waveD.t -= dt;
   switch (waveD.phase){
     case 'announce':
-      if (waveD.t <= 0){
-        waveD.num++;
-        waveD.spawns = buildWave(waveD.num).map(s => ({ t: s.t, arch: s.arch, x: rf(50, W - 50), mark: false }));
-        waveD.phase = 'spawning';
-      }
+      if (waveD.t <= 0) startWave(waveD.num + 1);
       break;
     case 'spawning': {
       let allDone = true;
@@ -414,7 +427,6 @@ function updateWaves(dt){
       break;
     case 'spellwarn':
       if (waveD.t <= 0){
-        waveD.num++;
         spawnBoss(waveD.num % 8 === 0);
         waveD.phase = 'spell';
         AudioSys.spell();
@@ -432,8 +444,8 @@ function updateWaves(dt){
         b.on = false;
         for (let i = 0; i < 6; i++) spawnItem(b.x + rf(-40, 40), b.y, 2);
         for (let i = 0; i < 3; i++) spawnItem(b.x + rf(-30, 30), b.y, 1);
-        addPopup(b.x, b.y, 'SURVIVED +' + (1500 * state.wave), '#ffe98a', 15);
-        state.score += 1500 * state.wave;
+        addPopup(b.x, b.y, 'SURVIVED +' + (1500 * state.wave * scoreScale()), '#ffe98a', 15);
+        state.score += 1500 * state.wave * scoreScale();
         addBanner('PHASE SHIFT', 'geometry reconfiguring', 1.5, '#9fd4ff');
         explodeFx(b.x, b.y, b.col, true);
         AudioSys.capture();
@@ -450,7 +462,7 @@ function updateBoss(e, dt){
   e.patT += dt;
   if (e.y < e.ty){ e.y += 120 * dt; return; }
   e.x = W / 2 + Math.sin(e.t * 0.5) * 60;
-  const interval = 6;
+  const interval = state.insanity ? 5 : 6;
   const idx = Math.floor(e.patT / interval) % 2;
   if (idx !== e.patIdx){
     e.patIdx = idx;
@@ -458,18 +470,18 @@ function updateBoss(e, dt){
   }
   if (idx === 0){
     if (!e.sT || e.sT <= 0){
-      e.sT = 0.085;
+      e.sT = state.insanity ? 0.06 : 0.085;
       e.streamAng += 0.42;
-      const arms = e.big ? 4 : 3;
+      const arms = (e.big ? 4 : 3) + (state.insanity ? 1 : 0);
       for (let a = 0; a < arms; a++)
         spawnB(e.x, e.y, e.streamAng + a * Math.PI * 2 / arms, 115 + state.diff * 18, 0, a % 2 ? COL.orbP : COL.orbB);
-      if (rng() < 0.22) fanAt(e.x, e.y, 3, 0.4, 250, 1, COL.needle);
+      if (rng() < (state.insanity ? 0.35 : 0.22)) fanAt(e.x, e.y, 3, 0.4, 250, 1, COL.needle);
     } else e.sT -= dt;
   } else {
     if (!e.sT || e.sT <= 0){
-      e.sT = 0.5;
-      fanAt(e.x, e.y, e.big ? 7 : 5, 1.0, 235 + state.diff * 30, 1, COL.needle);
-      ringBurst(e.x, e.y, e.big ? 20 : 14, 80 * state.diff, rf(0, 6.28), 2, COL.crystal, { acc: 30 });
+      e.sT = state.insanity ? 0.38 : 0.5;
+      fanAt(e.x, e.y, (e.big ? 7 : 5) + (state.insanity ? 2 : 0), 1.0, 235 + state.diff * 30, 1, COL.needle);
+      ringBurst(e.x, e.y, (e.big ? 20 : 14) + (state.insanity ? 6 : 0), 80 * state.diff, rf(0, 6.28), 2, COL.crystal, { acc: 30 });
     } else e.sT -= dt;
   }
 }
@@ -506,7 +518,7 @@ function updateEnemies(dt){
       for (const a of e.attacks){
         if (a.dur > 0 && e.t > (a.t0 || 0) + a.dur) continue;
         a.t -= dt;
-        if (a.t <= 0){ a.fn(e); a.t = a.every; }
+        if (a.t <= 0){ a.fn(e); a.t = a.every * (state.insanity ? 0.62 : 1); }
       }
     }
     if (e.hp <= 0){
@@ -522,7 +534,10 @@ function killEnemy(e, idx){
   explodeFx(e.x, e.y, e.col, e.boss || e.arch === 'gunner');
   AudioSys.pop();
   state.slow = Math.min(100, state.slow + (e.boss ? 70 : e.arch === 'gunner' ? 16 : 9));
-  const pts = Math.ceil((e.boss ? 0 : 150) * state.diff);
+  const wasMega = state.mega;
+  state.mega = Math.min(100, state.mega + (e.boss ? 60 : e.arch === 'gunner' ? 18 : 12));
+  if (state.mega >= 100 && wasMega < 100){ addPopup(player.x, player.y - 46, 'MEGA READY', '#ffe14d', 15); AudioSys.ready(); }
+  const pts = Math.ceil((e.boss ? 0 : 150) * state.diff) * scoreScale();
   if (pts){ state.score += pts; addPopup(e.x, e.y, '+' + pts, '#cfe8ff', 12); }
   const nPow = e.boss ? 8 : ri(2, 4);
   const nScr = e.boss ? 0 : ri(2, 5);
@@ -531,8 +546,8 @@ function killEnemy(e, idx){
   if (e.boss){
     hitstop(0.09); shake(7);
     for (let k = 0; k < 5; k++) spawnItem(e.x + rf(-30, 30), e.y + rf(-10, 10), 2);
-    addBanner('SPELL CARD CAPTURED', '+' + (2500 * state.wave) + ' bonus', 2.0, '#ffe98a');
-    state.score += 2500 * state.wave;
+    addBanner('SPELL CARD CAPTURED', '+' + (2500 * state.wave * scoreScale()) + ' bonus', 2.0, '#ffe98a');
+    state.score += 2500 * state.wave * scoreScale();
     AudioSys.capture();
     convertRadius(e.x, e.y, 220);
   } else if (e.arch === 'gunner'){
@@ -591,7 +606,7 @@ function updateItems(dt){
 function collectItem(it){
   const mult = scoreMult();
   if (it.kind === 0){
-    state.score += Math.ceil(100 * mult);
+    state.score += Math.ceil(100 * mult * scoreScale());
     AudioSys.item();
   } else if (it.kind === 1){
     const before = state.power;
@@ -599,13 +614,14 @@ function collectItem(it){
     if (Math.floor(before / 40) !== Math.floor(state.power / 40)) addPopup(player.x, player.y - 24, 'POWER UP', '#ff9d7f', 13);
     AudioSys.power();
   } else {
-    state.score += Math.ceil(1000 * mult);
-    addPopup(it.x, it.y, '+' + Math.ceil(1000 * mult), '#ffe98a', 14);
+    state.score += Math.ceil(1000 * mult * scoreScale());
+    addPopup(it.x, it.y, '+' + Math.ceil(1000 * mult * scoreScale()), '#ffe98a', 14);
     AudioSys.item();
   }
 }
 
 function scoreMult(){ return Math.min(4, 1 + state.grazeStreak / 25); }
+function scoreScale(){ return state.insanity ? 2 : 1; }
 
 function convertRadius(x, y, R){
   const R2 = R * R;
@@ -628,6 +644,29 @@ function updateRings(dt){
   }
 }
 
+function convertAllBullets(){
+  for (let i = bC - 1; i >= 0; i--){
+    const b = bPool[i];
+    spawnItem(b.x, b.y, rng() < 0.2 ? 1 : 0);
+    killB(i);
+  }
+}
+
+function useMega(){
+  if (state.mega < 100) return;
+  state.mega = 0;
+  state.megaT = 0.8;
+  player.invuln = Math.max(player.invuln, 1.8);
+  convertAllBullets();
+  for (const e of enemies){ e.hp -= 140; e.flash = 1; }
+  addRing(player.x, player.y, 420, 0.8, '#ffe14d', 0);
+  addRing(player.x, player.y, 300, 1.0, '#ffffff', 0);
+  state.flashT = 0.3; state.flashCol = '#fff3c4';
+  hitstop(0.1); shake(11);
+  addPopup(player.x, player.y - 40, 'MEGA BLAST', '#ffe14d', 20);
+  AudioSys.mega();
+}
+
 function useBomb(){
   if (state.bombs <= 0 || state.bombT > 0) return;
   state.bombs--;
@@ -646,7 +685,7 @@ function graze(b, i){
   state.grazeStreak++;
   state.grazeTotal++;
   const mult = scoreMult();
-  const pts = Math.ceil(12 * mult);
+  const pts = Math.ceil(12 * mult * scoreScale());
   state.score += pts;
   state.bombMeter += 2;
   if (state.bombMeter >= 100){
@@ -800,6 +839,7 @@ function updateFx(dt){
   state.shake = Math.max(0, state.shake - 22 * dt);
   state.flashT = Math.max(0, state.flashT - dt);
   state.bombT = Math.max(0, state.bombT - dt);
+  state.megaT = Math.max(0, state.megaT - dt);
 }
 
 const stars = [];
@@ -986,8 +1026,8 @@ function drawHUD(){
   ctx.fillStyle = mult > 1 ? '#ffe98a' : '#5a6a8a';
   ctx.fillText('x' + mult.toFixed(2), 118, 17);
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#9fd4ff';
-  ctx.fillText('WAVE ' + state.wave, W / 2, 17);
+  ctx.fillStyle = state.insanity ? '#ff5e6d' : '#9fd4ff';
+  ctx.fillText('WAVE ' + state.wave + (state.insanity ? ' · INSANE' : ''), W / 2, 17);
   ctx.textAlign = 'right';
   ctx.fillStyle = '#ff8fa0';
   ctx.fillText('♥'.repeat(Math.max(0, state.lives)), W - 96, 17);
@@ -1003,7 +1043,7 @@ function drawHUD(){
   ctx.fillStyle = '#5a6a8a';
   ctx.fillText('SEED ' + seed, 110, H - 8);
   ctx.textAlign = 'right';
-  ctx.fillText('Z shot · X bomb · Shift focus · P pause · M mute' + (AudioSys.isMuted() ? ' [MUTED]' : ''), W - 8, H - 8);
+  ctx.fillText('Z shot · X bomb · C mega · Shift focus · P pause · M mute' + (AudioSys.isMuted() ? ' [MUTED]' : ''), W - 8, H - 8);
 
   const bw = 70;
   ctx.fillStyle = 'rgba(3,5,15,0.6)';
@@ -1044,22 +1084,47 @@ function drawSlowBar(){
   ctx.restore();
 }
 
+function drawMegaBar(){
+  if (state.mode === 'title') return;
+  const x = W - 28, y = 36, h = 150, w = 9;
+  const ready = state.mega >= 100;
+  ctx.fillStyle = 'rgba(3,5,15,0.6)';
+  ctx.fillRect(x, y, w, h);
+  const fh = h * state.mega / 100;
+  if (fh > 0){
+    ctx.fillStyle = ready ? (Math.floor(performance.now() / 200) % 2 ? '#ffe14d' : '#ffb84d') : '#8a7a3a';
+    ctx.fillRect(x, y + h - fh, w, fh);
+  }
+  ctx.strokeStyle = ready ? 'rgba(255,225,77,0.95)' : '#33507a';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+  ctx.save();
+  ctx.translate(x - 5, y + h / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 9px monospace';
+  ctx.fillStyle = ready ? '#ffe14d' : '#7a7a5a';
+  ctx.fillText('MEGA', 0, -2);
+  ctx.restore();
+}
+
 function drawTouchUI(){
-  const draw = (b, label, active) => {
+  const draw = (b, label, active, gold) => {
     ctx.globalAlpha = 0.55;
-    ctx.fillStyle = active ? 'rgba(143,246,255,0.35)' : 'rgba(20,30,60,0.5)';
+    ctx.fillStyle = active ? (gold ? 'rgba(255,225,77,0.35)' : 'rgba(143,246,255,0.35)') : 'rgba(20,30,60,0.5)';
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill();
-    ctx.strokeStyle = active ? '#8ff6ff' : 'rgba(140,170,230,0.5)';
+    ctx.strokeStyle = active ? (gold ? '#ffe14d' : '#8ff6ff') : 'rgba(140,170,230,0.5)';
     ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.fillStyle = active ? '#e8fbff' : '#b8c8e8';
+    ctx.fillStyle = active ? (gold ? '#fff3c4' : '#e8fbff') : '#b8c8e8';
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
     ctx.fillText(label, b.x, b.y + 3);
   };
-  draw(TOUCH_BTN.focus, 'FOCUS', focusLatch || player.focus);
-  draw(TOUCH_BTN.bomb, 'BOMB ' + state.bombs, false);
+  draw(TOUCH_BTN.focus, 'FOCUS', focusLatch || player.focus, false);
+  draw(TOUCH_BTN.mega, 'MEGA', state.mega >= 100, true);
+  draw(TOUCH_BTN.bomb, 'BOMB ' + state.bombs, false, false);
 }
 
 function drawPoC(){
@@ -1156,9 +1221,16 @@ function render(){
     ctx.strokeRect(1, 1, W - 2, H - 2);
   }
 
+  if (state.insanity){
+    ctx.strokeStyle = 'rgba(255,70,90,0.4)';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(2.5, 2.5, W - 5, H - 5);
+  }
+
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   drawHUD();
   drawSlowBar();
+  drawMegaBar();
   if (isTouch && (state.mode === 'play' || state.mode === 'paused')) drawTouchUI();
 
   if (state.flashT > 0){
@@ -1194,14 +1266,14 @@ function drawTitle(){
   const lines = isTouch ? [
     'Drag anywhere — move (auto-fire on)',
     'FOCUS button — slows time while the SLOW bar has charge',
-    'Defeat enemies to recharge SLOW',
+    'MEGA button — screen-clearing blast, charge by kills',
     'BOMB button — clears bullets into score items',
     'Full HP or cleared screen: cross the PoC line to vacuum items'
   ] : [
     'Arrows / WASD — move      Z or Space — shoot',
     'Shift — focus (slow, tight spread, visible hitbox)',
+    'X — bomb      C — mega blast (charge by killing enemies)',
     'Shift also slows enemy time while the SLOW bar has charge',
-    'X — bomb (clears bullets into score, brief i-frames)',
     'Full HP or cleared screen: cross the PoC line to vacuum items'
   ];
   lines.forEach((l, i) => ctx.fillText(l, W / 2, 300 + i * 22));
@@ -1217,7 +1289,16 @@ function drawTitle(){
     ctx.fillText(isTouch ? 'TAP TO START' : 'PRESS ENTER TO START', W / 2, 520);
   ctx.fillStyle = '#5a6a8a';
   ctx.font = '11px monospace';
-  ctx.fillText('HI-SCORE ' + state.hi, W / 2, 560);
+  ctx.fillText('HI-SCORE ' + state.hi, W / 2, 556);
+  const on = state.insanity;
+  ctx.fillStyle = on ? 'rgba(255,60,80,0.25)' : 'rgba(20,30,60,0.6)';
+  ctx.fillRect(W / 2 - 110, 576, 220, 32);
+  ctx.strokeStyle = on ? '#ff5e6d' : '#44598a';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(W / 2 - 110.5, 575.5, 221, 33);
+  ctx.fillStyle = on ? '#ff8fa0' : '#7a8ab0';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('INSANITY MODE: ' + (on ? 'ON' : 'OFF') + (isTouch ? ' — tap to toggle' : ' — press I'), W / 2, 596);
 }
 
 function drawPaused(){
@@ -1243,7 +1324,7 @@ function drawOver(){
   ctx.font = 'bold 18px monospace';
   ctx.fillText('SCORE ' + state.score, W / 2, 310);
   ctx.fillStyle = '#ffe98a';
-  ctx.fillText('GRAZE ' + state.grazeTotal + '   WAVE ' + state.wave, W / 2, 340);
+  ctx.fillText('GRAZE ' + state.grazeTotal + '   WAVE ' + state.wave + (state.insanity ? '  · INSANE x2 SCORE' : ''), W / 2, 340);
   ctx.fillStyle = state.score >= state.hi && state.score > 0 ? '#ffe98a' : '#5a6a8a';
   ctx.fillText('HI-SCORE ' + state.hi + (state.score >= state.hi && state.score > 0 ? '  NEW!' : ''), W / 2, 370);
   ctx.fillStyle = '#9fd4ff';
@@ -1260,6 +1341,7 @@ function handleGlobalKeys(k){
   if (k === 'm'){ AudioSys.toggleMute(); return; }
   if (state.mode === 'title'){
     if (k === 'enter'){ AudioSys.init(); resetGame(seed); }
+    else if (k === 'i'){ state.insanity = !state.insanity; }
     else if (k === 's'){
       const v = prompt('Enter a numeric seed:', String(seed));
       if (v !== null){
@@ -1270,6 +1352,7 @@ function handleGlobalKeys(k){
   } else if (state.mode === 'play'){
     if (k === 'p'){ state.mode = 'paused'; }
     else if (k === 'x'){ useBomb(); }
+    else if (k === 'c'){ useMega(); }
   } else if (state.mode === 'paused'){
     if (k === 'p'){ state.mode = 'play'; }
   } else if (state.mode === 'over'){
@@ -1279,7 +1362,7 @@ function handleGlobalKeys(k){
 AC_g = handleGlobalKeys;
 
 let focusLatch = false;
-const TOUCH_BTN = { focus: { x: 46, y: H - 58, r: 28 }, bomb: { x: W - 46, y: H - 58, r: 28 } };
+const TOUCH_BTN = { focus: { x: 46, y: H - 58, r: 28 }, bomb: { x: W - 46, y: H - 58, r: 28 }, mega: { x: W / 2, y: H - 44, r: 26 } };
 const moveTouch = { id: null, x: 0, y: 0 };
 function touchPos(t){
   const r = cv.getBoundingClientRect();
@@ -1290,10 +1373,14 @@ cv.addEventListener('touchstart', e => {
   AudioSys.init();
   for (const t of e.changedTouches){
     const p = touchPos(t);
-    if (state.mode === 'title' || state.mode === 'over'){ resetGame(seed); continue; }
+    if (state.mode === 'title' || state.mode === 'over'){
+      if (state.mode === 'title' && p.y > 572 && p.y < 612 && Math.abs(p.x - W / 2) < 114){ state.insanity = !state.insanity; continue; }
+      resetGame(seed); continue;
+    }
     if (state.mode === 'paused'){ state.mode = 'play'; continue; }
-    const bf = TOUCH_BTN.focus, bb = TOUCH_BTN.bomb;
+    const bf = TOUCH_BTN.focus, bb = TOUCH_BTN.bomb, bm = TOUCH_BTN.mega;
     if (Math.hypot(p.x - bf.x, p.y - bf.y) < bf.r + 12){ focusLatch = !focusLatch; continue; }
+    if (Math.hypot(p.x - bm.x, p.y - bm.y) < bm.r + 12){ useMega(); continue; }
     if (Math.hypot(p.x - bb.x, p.y - bb.y) < bb.r + 12){ useBomb(); continue; }
     if (moveTouch.id === null){ moveTouch.id = t.identifier; moveTouch.x = p.x; moveTouch.y = p.y; }
   }
